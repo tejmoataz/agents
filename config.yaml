@@ -1,0 +1,887 @@
+# =====================================================================
+# Configuration de l'agent NetEthic
+# Toutes les valeurs de DÉCISION sont ici, aucune dans le code.
+# Les clés et adresses secrètes restent dans .env.
+# =====================================================================
+
+# --- Modèles Claude --------------------------------------------------
+modeles:
+  agent_principal: claude-sonnet-5-5
+  sous_agents: &modele_sous_agents claude-haiku-5-5   # monter à Sonnet si résultat insuffisant
+  agents_discussion: claude-haiku-5-5                 # modèle des discussions des agents (décision du 2026-12-01 : Sonnet seulement pour l'agent principal, Haiku pour tout le reste)
+
+# --- Fournisseurs LLM ------------------------------------------------
+# Un fournisseur dont la clé est vide dans .env est ignoré automatiquement.
+fournisseurs:
+  kaisens:
+    type: openai_compatible
+    url_env: VLLM_URL
+    cle_env: VLLM_API_KEY
+    modele_env: VLLM_MODEL
+  groq:
+    type: openai_compatible
+    url: https://api.groq.com/openai/v1
+    cle_env: GROQ_API_KEY
+    modele_env: GROQ_MODEL
+  claude:
+    type: anthropic
+    cle_env: ANTHROPIC_API_KEY
+    modele: *modele_sous_agents
+
+# --- Tâches : ordre de relais et réglages -----------------------------
+# Décision du 2026-12-01 : Claude (Haiku) d'abord, Groq en secours, puis Kaisens, pour TOUTES les tâches (le travail déployé est fait par Claude). Claude seul : python -m outils.mode_ia claude.
+taches:
+  classement:          # A2 : lire un texte déjà trouvé et classer Chaud / Tiède / Froid
+    fournisseurs: [claude, groq, kaisens]   # mode IA : complet
+    temperature: 0.0
+    max_tokens: 800
+  extraction:          # A1 : extraire établissements, personnes, coordonnées d'une page ou d'un tableau
+    fournisseurs: [claude, groq, kaisens]   # mode IA : complet
+    temperature: 0.0
+    max_tokens: 8000          # une page chargée (10 établissements + personnes) dépasse 4000
+  extraction_cas:      # A2 : repérer dans des titres d'articles l'établissement, la commune et le type de fait
+    fournisseurs: [claude, groq, kaisens]   # mode IA : complet
+    temperature: 0.0
+    max_tokens: 6000
+  verification_cas:    # A2 : agent VÉRIFICATEUR indépendant (autre modèle que l'extraction) : établissement, commune,
+    fournisseurs: [claude, groq, kaisens]   # mode IA : complet
+    temperature: 0.0
+    max_tokens: 1500
+  verification_site:   # A2 : page d'un site officiel = vraie action contre le harcèlement ? (Tièdes)
+    fournisseurs: [claude, groq, kaisens]   # mode IA : complet
+    temperature: 0.0
+    max_tokens: 600
+  identification:      # A2 : établissement introuvable -> nom complet lu dans l'article
+    fournisseurs: [claude, groq, kaisens]   # mode IA : complet
+    temperature: 0.0
+    max_tokens: 400
+  resolution:          # A2 : établissement ambigu -> choisir le bon candidat en lisant l'article
+    fournisseurs: [claude, groq, kaisens]   # mode IA : complet
+    temperature: 0.0
+    max_tokens: 800
+  redaction:           # A4 : réglages définitifs après la réunion sur les messages
+    fournisseurs: [claude, groq, kaisens]   # mode IA : complet
+    temperature: 0.4
+    max_tokens: 900
+
+# --- Relais : reprises après coupure réseau ----------------------------
+relais:
+  tentatives_reseau: 3      # essais par fournisseur en cas de coupure ou de délai dépassé
+  attente_initiale_s: 2     # attente avant le 2e essai, doublée ensuite
+  attente_max_s: 20
+  delai_requete_s: 60       # au-delà, la requête est considérée en échec
+  delai_connexion_s: 5      # serveur qui ne répond pas à la connexion -> considéré injoignable
+  coupure_apres_echecs: 2   # après N échecs de connexion, le fournisseur est mis hors service...
+  duree_coupure_s: 300      # ...pendant cette durée : les demandes vont directement au suivant (Claude)
+  budget_claude_usd: 5.00  # dépense Claude maximale par lancement (python -m outils.mode_ia : 5 $ en mode complet, 10 $ en Claude seul)
+                            # (au-delà : Claude n'est plus appelé, les pages restantes seront faites plus tard)
+  prix_par_million_usd:     # prix des tokens (entrée / sortie) pour calculer la dépense
+    claude-haiku-5-5: {entree: 0.10, sortie: 0.50}
+    claude-sonnet-5-5: {entree: 2.00, sortie: 10.00}
+
+# --- Contrôle qualité générique ----------------------------------------
+qualite:
+  longueur_min_caracteres: 2   # une réponse vide ou quasi vide est refusée
+
+# --- Journal -----------------------------------------------------------
+journal:
+  dossier: journaux
+  fichier_llm: appels_llm.jsonl
+  longueur_extrait: 300   # caractères de la réponse refusée gardés dans le journal
+
+# --- Agent -------------------------------------------------------------
+agent:
+  mode_simulation: false  # true = mode démonstration : AUCUNE écriture dans Odoo, quoi que demande l'agent
+  max_tours: 15           # nombre maximal d'échanges par demande
+  budget_max_usd: 2.00    # plafond de dépense Claude par session de discussion (échanges seulement, pas les recherches web des outils)
+  taille_lot: 50          # nombre de fiches traitées par appel d'outil
+
+# --- A1b : recherche des coordonnées manquantes -------------------------------
+a1b:
+  retenter_manquants_jours: 7        # un établissement déjà cherché pour ses coordonnées manquantes est recherché de nouveau après ce délai (une fois par semaine)
+  budget_manquants_usd: 4.0          # plafond de dépense de la recherche web pour --manquants (jamais dépassé)
+
+# --- Agent principal (orchestrateur) ---------------------------------------
+principal:
+  createur: Moatez Tej                 # dit quand on demande « qui t'a créé ? » (avec NetEthic)
+  grosse_tache_etablissements: 10      # au-delà : simulation, puis « Êtes-vous sûr ? », puis écriture
+  grosse_tache_usd: 1.00               # dépense estimée au-delà de laquelle il faut aussi confirmer
+  cout_estime_par_etablissement_usd: 0.05   # estimation grossière (recherche web d'A1b + nouveautés d'A2), pour dire le coût avant de lancer
+  justification_max_caracteres: 600
+  max_tours: 30                        # échanges maximum par demande (une chaîne sur une liste en demande plus qu une simple question)
+
+# --- Périmètre (cahier des charges) ------------------------------------
+perimetre:
+  pays_v1: [France]
+  secondaire:
+    types: [Collège, Lycée]
+    fonctions: [CPE, Proviseur adjoint, Directeur de la vie scolaire, Référent harcèlement pHARe]
+  superieur:
+    types: [Université, Grande école, IUT, BTS, Autre supérieur]
+    fonctions: [Référent égalité/harcèlement, VP vie étudiante, Responsable CSRH, DRH de campus]
+
+# --- Classification A2 -------------------------------------------------
+classification:
+  statuts:
+    chaud:
+      libelle: Chaud
+      definition: >-
+        Un cas de harcèlement ou de violence (même une agression unique) entre membres de
+        CET établissement (élèves, étudiants, enseignants, personnel), rapporté par la presse.
+      exemples:
+        - Contact physique sans le consentement de la personne
+        - Envoi de messages ou de photos à caractère sexuel non souhaités
+        - Groupe d'élèves qui exclut volontairement un camarade, le menace et se moque de lui
+        - Cyberharcèlement sur les réseaux sociaux ou les messageries
+    tiede:
+      libelle: Tiède
+      definition: >-
+        Aucun cas de harcèlement trouvé, mais : (1) l'établissement mène une action contre le
+        harcèlement (« Tiède – prévention »), ou (2) un incident y est rapporté sans être du
+        harcèlement : incendie, dégradation, intrusion (« Tiède – incident dans l'établissement »),
+        police, manifestation, drogue aux abords (« Tiède – incident aux abords »).
+      exemples:
+        - Participation au programme pHARe
+        - Élèves ambassadeurs contre le harcèlement
+        - Atelier, théâtre, affiches ou journée nationale contre le harcèlement
+        - Intervention d'une association de prévention
+    froid:
+      libelle: Froid
+      definition: Ni cas de harcèlement, ni action contre le harcèlement trouvés.
+      exemples: []
+  regles:
+    ville_obligatoire: true          # une source n'est rattachée que si la ville correspond
+    justification_obligatoire: true
+  # Calcul du score 0–1 : défini à l'étape 4 (A2).
+
+# --- Contrat JSON entre agents ------------------------------------------
+contrat:
+  motif_uai: '^\d{7}[A-Z]$'   # format officiel du code UAI (7 chiffres + 1 lettre)
+  code_pays_defaut: FR         # code ISO du pays si la fiche n'en donne pas
+  region_telephone: FR         # pour lire les numéros écrits sans indicatif (04 72 ...)
+
+# --- A3 : enregistrement dans Odoo -----------------------------------------
+a3:
+  statuts_a_enregistrer: [chaud]       # ajouter tiede plus tard si décidé ; froid n'entre jamais
+  champ_score: x_netethic_score        # champ créé dans Odoo pour trier les opportunités par score
+  libelle_champ_score: Score NetEthic
+  limite_recherche: 20                 # nombre maximal de résultats renvoyés par une recherche
+  etoiles: 1                           # nombre d'étoiles Odoo de TOUT établissement enregistré (le tri se fait par le champ score, pas par les étoiles)
+  seuil_confirmation: 1                # au-delà de ce nombre de fiches : simulation + accord avant écriture
+  journal_actions: a3_actions.jsonl    # trace de chaque enregistrement (dans le dossier journaux)
+
+# --- A1a : référentiel des établissements (sources officielles) ---------------
+a1a:
+  collection: etablissements
+  collection_meta: meta
+  dossier_sources: donnees/sources      # copies locales des fichiers téléchargés (secours si le site est indisponible)
+  dossier_imports: donnees/imports      # fichiers que tu donnes à l'agent (CSV ou Excel)
+  frequence_maj_jours: 7                # au démarrage, l'agent remet à jour si la dernière mise à jour est plus vieille
+  delai_telechargement_s: 900
+  fermetures_max_pct: 5                 # au-delà, la mise à jour s'arrête (téléchargement probablement incomplet)
+  taille_lot_mongo: 1000
+  nb_details: 20                        # établissements modifiés affichés en détail dans le résumé
+  correspondance:                       # vérification d'une liste par nom + ville (rapidfuzz, score 0–100)
+    seuil_sur: 90                       # au-dessus : établissement reconnu
+    seuil_possible: 75                  # entre les deux : « à confirmer », candidats proposés
+    nb_candidats: 3
+  colonnes_import:                      # noms acceptés dans tes fichiers (sans accents, minuscules)
+    uai: [uai, code_uai, rne, identifiant_de_l_etablissement]
+    nom: [nom, etablissement, nom_etablissement, libelle]
+    ville: [ville, commune, nom_commune, localite]
+  sources:                              # ordre = priorité quand un même UAI est dans plusieurs sources
+    annuaire_education:
+      actif: true
+      url: https://data.education.gouv.fr/api/explore/v2.1/catalog/datasets/fr-en-annuaire-education/exports/csv?delimiter=%3B
+      fichier: annuaire_education.csv
+      separateur: ";"
+      filtre: {colonne: etat, valeur: OUVERT}
+      colonnes:
+        uai: identifiant_de_l_etablissement
+        nom: nom_etablissement
+        type_source: type_etablissement
+        secteur: statut_public_prive
+        contrat: type_contrat_prive
+        adresse: adresse_1
+        code_postal: code_postal
+        ville: nom_commune
+        departement: libelle_departement
+        academie: libelle_academie
+        region: libelle_region
+        telephone: telephone
+        email: mail
+        site_web: web
+        latitude: latitude
+        longitude: longitude
+      types:                            # premier motif trouvé dans le type de la source -> type NetEthic
+        - [college, Collège]
+        - [lycee, Lycée]
+        - [ecole, École]
+    esr_principaux:
+      actif: true
+      url: https://data.enseignementsup-recherche.gouv.fr/api/explore/v2.1/catalog/datasets/fr-esr-principaux-etablissements-enseignement-superieur/exports/csv?delimiter=%3B
+      fichier: esr_principaux.csv
+      separateur: ";"
+      colonnes:
+        uai: uai
+        nom: uo_lib
+        type_source: type_d_etablissement
+        secteur: secteur_d_etablissement
+        adresse: adresse_uai
+        code_postal: code_postal_uai
+        ville: com_nom
+        departement: dep_nom
+        academie: aca_nom
+        region: reg_nom
+        telephone: numero_telephone_uai
+        site_web: url
+        coordonnees: coordonnees
+      types:
+        - [universit, Université]
+        - [experimental, Université]
+        - [iut, IUT]
+        - [ecole, Grande école]
+        - [grand etablissement, Grande école]
+        - [institut, Grande école]
+    parcoursup:
+      actif: true
+      url: https://data.enseignementsup-recherche.gouv.fr/api/explore/v2.1/catalog/datasets/fr-esr-parcoursup/exports/csv?delimiter=%3B
+      fichier: parcoursup.csv
+      separateur: ";"
+      agreger_par_uai: true             # une ligne par formation -> un établissement par UAI (formations regroupées)
+      colonnes:
+        uai: cod_uai
+        nom: g_ea_lib_vx
+        formations: fili
+        contrat: contrat_etab
+        ville: ville_etab
+        departement: dep_lib
+        academie: acad_mies
+        region: region_etab_aff
+        coordonnees: g_olocalisation_des_formations
+      type_depuis: [nom, formations]    # le type est déduit du nom puis des formations proposées
+      type_defaut: Autre supérieur
+      types:
+        - [i u t, IUT]
+        - [iut, IUT]
+        - [lycee, Lycée]
+        - [universit, Université]
+        - [faculte, Université]
+        - [ufr, Université]
+        - [ecole, Grande école]
+        - [institut, Grande école]
+        - [bts, Lycée]
+    parcoursup_sites:
+      actif: true
+      obligatoire: false                # source facultative : sa panne ne bloque rien
+      completer_seulement: true         # ne crée AUCUN établissement (le jeu contient 2020 à aujourd'hui) :
+                                        # complète seulement le site web des établissements déjà connus
+      url: https://data.enseignementsup-recherche.gouv.fr/api/explore/v2.1/catalog/datasets/fr-esr-cartographie_formations_parcoursup/exports/csv?delimiter=%3B
+      fichier: parcoursup_sites.csv
+      separateur: ";"
+      agreger_par_uai: true
+      colonnes:                         # si un nom diffère, la mise à jour affiche les colonnes réelles
+        uai: etab_uai
+        nom: etab_nom
+        site_web: etab_url
+        annee: annee                    # l'année la plus récente est prioritaire pour le lien
+      type_depuis: [nom]
+      type_defaut: Autre supérieur
+      types: []
+    onisep_superieur:
+      actif: true                       # essayé à chaque mise à jour (service en panne en 2026 : « indisponible »)
+      obligatoire: false                # source facultative : sa panne n'empêche pas de détecter les fermetures
+      url: https://www.data.gouv.fr/api/1/datasets/r/f0de2182-8353-4a88-b031-fb089a3c729f
+      fichier: onisep_superieur.csv
+      separateur: ";"
+      colonnes:                         # colonnes du fichier Onisep (structure de 2026)
+        uai: code UAI
+        nom: nom
+        type_source: type d'établissement
+        secteur: statut
+        adresse: adresse
+        code_postal: CP
+        ville: commune
+        departement: département
+        academie: académie
+        region: région
+        telephone: téléphone
+        latitude: latitude (Y)
+        longitude: longitude (X)
+      type_depuis: [type_source, nom]
+      type_defaut: Autre supérieur
+      types:
+        - [i u t, IUT]
+        - [iut, IUT]
+        - [universit, Université]
+        - [lycee, Lycée]
+        - [ecole, Grande école]
+        - [institut, Grande école]
+        - [conservatoire, Grande école]
+
+# --- Import de fichiers (établissements + personnes) -------------------------
+import_fichier:
+  extensions_tableau: [.csv, .xlsx, .xls]
+  extensions_document: [.pdf, .docx, .txt, .md, .html, .htm]
+  paralleles: 8                         # pages envoyées en même temps au LLM (baisser si Kaisens sature)
+  pages_max: 150                        # pages (ou morceaux) lues au maximum par fichier ; au-delà, refus expliqué
+  # Pour aller encore plus vite sur un gros fichier : mettre « fournisseurs: [claude] » dans taches.extraction
+  # (environ 2-3 s par page au lieu de 20 s, ~0,05 $ pour 50 pages)
+  taille_morceau_caracteres: 12000      # au-delà, une page/un texte est découpé
+  lignes_exemple_tableau: 8             # lignes montrées au LLM pour reconnaître les colonnes d'un tableau
+  decoupage_max: 2                      # page en échec -> coupée en 2 (puis encore en 2), chaque moitié analysée
+  lignes_entete: 6                      # lignes du haut de page recopiées dans chaque moitié (en-tête du tableau)
+  telephones_personnes: false           # false : un téléphone lu dans un document est celui de l'établissement,
+                                        # jamais celui d'une personne (ligne directe trouvée plus tard par l'enrichissement)
+  champs_etablissement: [telephone, email, site_web, adresse, code_postal]
+  dossier_analyses: journaux/analyses   # résultats d'analyse gardés : l'enregistrement ne relance pas le LLM
+  nb_details: 25                        # lignes détaillées dans le résumé (écarts, inconnus...)
+
+# --- Recherche web (Claude + outil de recherche web) -------------------------
+recherche_web:
+  modele: *modele_sous_agents
+  outil: web_search_20250305
+  recherches_par_question: 3            # recherches web maximum pour une question
+  plafond_par_lancement: 20             # recherches web maximum par lancement (contrôle du coût)
+  max_tokens: 8000                      # une liste d'établissements peut être longue
+  relances_max: 3                       # suites demandées si la réponse est en pause ou sans JSON
+  prix_recherche_usd: 0.01              # pour estimer le coût affiché (10 $ / 1000 recherches)
+  pays: FR
+  delai_site_s: 15                      # lecture d'un site d'établissement (vérification gratuite)
+
+# --- Mémoire : ne jamais payer ni lire deux fois la même chose ---------------
+memoire:
+  dossier: journaux/memoire             # recherches web et pages lues, gardées sur disque
+  duree_jours: 90                       # au-delà, une recherche ou une page est refaite (information périmée)
+  longueur_page_max: 60000              # caractères gardés par page lue
+  personnes_des_pages: true             # extraire (une seule fois, Kaisens) les personnes des pages consultées
+
+# --- Découverte et vérification d'établissements (étape C) -------------------
+decouverte:
+  prefixe_identifiant: NE-              # identifiant interne quand aucun UAI n'est trouvé
+  categories:
+    - école de commerce
+    - école d'ingénieurs
+    - école d'art
+    - école d'architecture
+    - école de design
+    - école de communication
+    - école de journalisme
+    - école de cinéma et audiovisuel
+    - institut de formation en soins infirmiers
+    - école paramédicale
+    - école du travail social
+    - école hôtelière
+    - conservatoire et école supérieure de musique
+    - université ou institut catholique
+    - école vétérinaire
+    - établissement d'enseignement supérieur privé
+  regions:
+    - Auvergne-Rhône-Alpes
+    - Bourgogne-Franche-Comté
+    - Bretagne
+    - Centre-Val de Loire
+    - Corse
+    - Grand Est
+    - Hauts-de-France
+    - Île-de-France
+    - Normandie
+    - Nouvelle-Aquitaine
+    - Occitanie
+    - Pays de la Loire
+    - Provence-Alpes-Côte d'Azur
+    - Outre-mer
+  type_defaut: Autre supérieur
+  types:
+    - [maternelle, École]                # une école maternelle, élémentaire ou primaire n'est jamais une « Grande école » : type « École », hors périmètre (France)
+    - [elementaire, École]
+    - [primaire, École]
+    - [i u t, IUT]
+    - [iut, IUT]
+    - [universit, Université]
+    - [lycee, Lycée]
+    - [college, Collège]
+    - [ecole, Grande école]
+    - [institut, Grande école]
+    - [conservatoire, Grande école]
+
+# --- A2 : classification (Chaud / Tiède / Froid) ------------------------------
+a2:
+  coupe_circuit:                        # VEILLE QUOTIDIENNE seulement : un moteur qui refuse plusieurs fois d'affilée est suspendu
+    echecs_consecutifs: 3               # (Google News répond « 503 » quand il juge le trafic inhabituel : environ 100 s perdues par requête)
+    suspension_min: 30                  # les autres moteurs continuent ; les requêtes non faites ne sont pas mémorisées : refaites au prochain passage
+  google_news:
+    url: https://news.google.com/rss/search
+    parametres: {hl: fr, gl: FR, ceid: "FR:fr"}
+    pause_s: 3                          # politesse entre deux requêtes : plus lent, mais Google bloque beaucoup moins
+    delai_s: 20
+    essais_surcharge: 2                 # « 503 / 429 » (Google surchargé) : attendre puis réessayer
+    attente_surcharge_s: 30             # 30 s, puis 60 s
+    memoire_heures: 720                 # 30 jours : une même requête n'est pas relancée avant ce délai (reprise d'un long
+                                        # lancement « toute la France » sur plusieurs nuits sans rien refaire)
+  sources:                              # plusieurs moteurs : mêmes règles de filtrage pour tous ; une source sans
+                                        # clé (.env) ou en panne est simplement sautée et signalée
+    google_news: {actif: true}
+    bing_news:                          # 2e moteur gratuit, sans clé (flux RSS) ; pas de recherche par période
+      actif: true
+      url: https://www.bing.com/news/search
+      parametres: {format: rss, setlang: fr, cc: FR, mkt: fr-FR}
+      pause_s: 1.5
+    gdelt:                              # base mondiale d'actualité, gratuite et sans clé (articles depuis 2017)
+      actif: false                      # DÉSACTIVÉ : bloque notre adresse au-delà de quelques centaines de recherches
+                                        # (« 429, high-traffic users should switch to our ngrams dataset » – mesuré)
+      url: https://api.gdeltproject.org/api/v2/doc/doc
+      filtres: "sourcelang:french sourcecountry:france"   # GDELT attend le NOM du pays (mesuré : « FR » -> 0 résultat)
+      max: 100
+      pause_s: 6                        # GDELT demande au plus une requête toutes les 5 secondes
+      essais_429: 2
+      debut_donnees: "2017-01-01"
+      sur_sites: false                  # pas pour les recherches ciblées « site:journal » (Google et Bing les font)
+      mot_min: 3                        # GDELT refuse les mots trop courts
+    webz:
+      actif: false                      # crédit du mois épuisé (402 Payment Required, mesuré le 13/11) ; Google + Bing suffisent
+      usage: seconde_source             # seulement pour renforcer les cas cités par un seul journal
+      budget_usd: 0.50                  # 0 = coupé (tests) ; 0.50 pour le lancement final France
+      cle_env: WEBZ_API_KEY
+      url: https://api.webz.io/api/news
+      jours: 365
+      taille: 5                         # articles par recherche (le coût dépend surtout de ce nombre)
+      dans_le_titre: false              # title:(a b c) exige TOUS les mots dans le titre -> 0 résultat (mesuré)
+      filtres: "language:french thread.country:FR"
+      pause_s: 1.5                      # entre deux appels (sinon « 429 Too Many Requests »)
+      essais_429: 3                     # si « trop de requêtes » : attendre puis réessayer
+    brave:
+      actif: false                      # éliminé : payant au-delà de ~1 000 recherches/mois
+      cle_env: BRAVE_API_KEY
+      url: https://api.search.brave.com/res/v1/news/search
+      pays: FR
+      langue: fr
+      par_page: 50
+      pages: 2                          # pages de résultats lues par recherche (offset maximum 9)
+      pause_s: 1.1
+  sites_officiels:                      # Tièdes : actions de prévention publiées sur le SITE OFFICIEL de l'établissement
+    actif: true
+    mots_liens: [harcel, phare, ambassadeur, vie scolaire, bien etre, prevention, climat scolaire, cyber, citoyennete,
+                 egalite, vss, violences sexistes, referent]
+    mots_forts: [harcel, phare, ambassadeur, cyber, vss]   # comptent double pour choisir les pages à lire
+    mots_page: [harcel, phare, cyberharcel, ambassadeur]   # une page lue doit contenir un de ces mots
+    pages_max_par_site: 3
+    paralleles: 8                       # sites lus en même temps (tous différents : pas de surcharge d'un site)
+    delai_s: 15
+    longueur: 3000                      # caractères de la page envoyés au LLM
+    max_sites: 30000
+  google_liens:                         # vraie adresse derrière les liens Google News (méthode googlenewsdecoder, MIT)
+    actif: true
+    pause_s: 1.0                        # entre deux demandes à Google (2 demandes par lien)
+  lecture_articles:                     # faits « établissement non nommé » : lire le TEXTE de l'article (le titre
+    actif: true                         # ne nomme souvent pas l'école, le corps de l'article oui)
+    max_articles: 5000                  # articles lus au maximum par lancement (toute la France : ~3 000)
+    longueur: 4000                      # caractères du début de l'article envoyés au LLM (rien n'est publié)
+    paralleles: 4
+    pause_par_site_s: 2                 # politesse : au plus une page toutes les N secondes par journal
+    sites_bloques: [liberation.fr, ac-lyon.fr]   # protections anti-robot (mesuré) : on ne les contourne pas
+  inconnus:                             # établissement INTROUVABLE dans la base : enquête AVANT le résultat final
+    actif: true                         # 1. lecture de l'article (gratuit)  2. vérification web (Claude, plafonnée)
+    max_cas: 800                        #    -> ajouté à la base s'il existe, sinon « À vérifier »
+    paralleles: 4
+    recherche_web: true
+    max_recherches_web: 300             # ~3 $ au plus
+  resolution:                           # établissement ambigu (plusieurs candidats) : enquête AVANT le résultat final
+    actif: true
+    max_candidats: 30                   # au-delà, nom trop vague : directement « À vérifier »
+    max_cas: 1000                       # cas ambigus traités au maximum par lancement
+    paralleles: 4
+    recherche_web: true                 # si la lecture de l'article ne suffit pas : recherche web Claude
+    max_recherches_web: 400             # plafond par lancement (~1 centime la recherche + lecture : ~5 $ au plus)
+  verification:                         # 2e lecture indépendante de CHAQUE article retenu (cas ou action)
+    actif: true
+    paralleles: 4
+    longueur_texte: 1500                # caractères de l'article relus (titre + début)
+  exclure_departements: [etranger]      # établissements à l'étranger : jamais cherchés
+  etranger:                             # établissement à l'étranger -> « hors périmètre (étranger) », rejeté sans
+                                        # recherche web ni question (le périmètre V1 est la France)
+    motifs: [lycee francais, college francais, ecole francaise, lycee franco, petit lycee francais,
+             lycee francais international, ecole francaise internationale]
+    mots: [cambridge, oxford, harvard, stanford, yale, princeton, mcgill, bishop s, montreal, quebec, ottawa, toronto,
+           geneve, lausanne, zurich, bruxelles, liege, louvain, namur, luxembourg, monaco, andorre, londres, london,
+           new york, nouvelle orleans, washington, los angeles, san francisco, miami, chicago, boston, madrid,
+           barcelone, lisbonne, rome, milan, berlin, munich, vienne autriche, amsterdam, dublin, marrakech, casablanca,
+           rabat, fes, tanger, agadir, tunis, sfax, sousse, alger, oran, dakar, abidjan, beyrouth, le caire, dubai,
+           abou dhabi, doha, singapour, shanghai, pekin, hong kong, tokyo, seoul, bangkok, hanoi, ho chi minh, sydney,
+           mexico, sao paulo, buenos aires, santiago du chili, bogota, lima, maroc, tunisie, algerie, senegal, liban,
+           belgique, suisse, canada, etats unis, royaume uni, angleterre, espagne, italie, allemagne, japon, chine]
+    pays_france: [france, guadeloupe, martinique, reunion, la reunion, mayotte, guyane, polynesie francaise,
+                  nouvelle caledonie, saint martin, saint barthelemy, wallis et futuna, saint pierre et miquelon]
+  seconde_source:                       # cas cités par un seul journal : recherche ciblée d'un AUTRE journal (score)
+    actif: true
+    ecart_jours: 90                     # l'article trouvé doit être daté à ± N jours du cas
+    max_cas: 3000                       # nombre maximal de cas traités par lancement
+  periodes:                             # recherches répétées par période pour retrouver aussi les cas anciens
+    annee_debut: 2000                   # découpage des recherches par période (aucune limite sur l'âge des cas)
+    pas_annees: 5                       # périodes de départ : 2000-2004, 2005-2009... (puis découpage adaptatif)
+    adaptatif: true                     # période « pleine » (Google renvoie le maximum) -> redécoupée en années,
+                                        # puis en trimestres, puis en mois : aucun article perdu là où il y en a
+                                        # beaucoup, aucune recherche inutile là où il y en a peu
+    seuil_plein: 80                     # au moins N articles Google = période pleine (Google en renvoie ~100 au plus)
+    finesse_max: mois                   # annee | trimestre | mois : découpage le plus fin autorisé
+    fin_figee: "2026-11-13"             # fin des périodes figée à la date de la dernière collecte complète : la mémoire reconnaît
+                                        # alors ses recherches (sinon la dernière période change de clé chaque jour et des milliers de
+                                        # recherches sont refaites en direct). Mettre "" pour une nouvelle collecte complète.
+    sur: departement                    # seulement les recherches sur le département (pas sur chaque commune)
+    sur_journaux: true                  # true = explorer aussi les archives des journaux année par année :
+                                        # REMETTRE true pour la collecte complète de la France (false = test rapide)
+  longueur_texte: 700                   # caractères du texte de l'article envoyés au LLM (quand la source le donne)
+  extraction_paralleles: 4              # lots de titres envoyés en même temps au LLM (baisser si Kaisens sature)
+  essais_reseau: 2                      # coupure réseau (délai dépassé, connexion perdue) : réessais automatiques
+  sites_presse:                         # 2e passage : recherches ciblées sur les journaux qui ont le plus publié
+    nombre: 12                          # au 1er passage (choisis automatiquement, ex. « site:leprogres.fr »)
+    nombre_plusieurs_departements: 30   # pour une région ou toute la France (fait UNE fois, pas par département)
+    toujours: [lemonde.fr, tf1info.fr, franceinfo.fr]   # interrogés à chaque fois, en plus des choisis
+    exclus: [news.google.com, google.com, yahoo.com, msn.com]
+  villes_par_departement: 8             # recherches aussi sur les N communes du département qui ont le plus
+                                        # d'établissements (choisies automatiquement dans la base)
+  sections_secondaires: [section d enseignement, segpa, sep, ulis, unite localisee, annexe, antenne]
+                                        # si plusieurs établissements correspondent, on écarte ces sections rattachées
+                                        # pour garder l'établissement principal
+  mots_generiques: [college, lycee, ecole, universite, faculte, fac, iut, etablissement, campus, prepa, institut,
+                    lycee professionnel, lycee polyvalent, college prive, lycee prive, ecole privee, maternelle,
+                    elementaire, primaire, groupe scolaire, cite scolaire, le, la, les, l, du, de, des, d, un, une,
+                    catholique, prive, privee, public, publique, institution, ensemble scolaire, montessori, internat,
+                    general, technologique, agricole, international, internationale,
+                    region, departement, academie, metropole, agglomeration, secteur, ville, commune, quartier,
+                    deux, trois, quatre, cinq, dizaine, dizaines, plusieurs, quelques, certains, certaines, nombreux,
+                    ecoles, colleges, lycees, universites, etablissements,
+                    municipale, municipal, communale, communal, parisienne, parisien, lyonnaise, lyonnais,
+                    marseillaise, marseillais, toulousaine, toulousain, nicoise, nicois, bordelaise, bordelais,
+                    nantaise, nantais, lilloise, lillois, strasbourgeoise, strasbourgeois, montpellieraine]
+                                        # un « nom » fait seulement de ces mots n'est pas un nom (« le lycée », « un collège »)
+  requetes:                             # {niveau} et {lieu} (département ou commune) sont remplacés automatiquement
+    secondaire:
+      niveaux: [collège, lycée]
+      modeles:
+        - "harcèlement {niveau} {lieu}"
+        - "cyberharcèlement {niveau} {lieu}"
+        - "agression élève {niveau} {lieu}"
+        - "plainte harcèlement élève {lieu}"
+        - "enquête harcèlement {niveau} {lieu}"
+        - "violences {niveau} {lieu}"
+        - "agression sexuelle {niveau} {lieu}"
+        - "professeur agressé {lieu}"
+        - "racket élève {lieu}"
+        - "suicide harcèlement élève {lieu}"
+    superieur:
+      niveaux: [université, école]
+      modeles:
+        - "violences sexistes et sexuelles {niveau} {lieu}"
+        - "harcèlement sexuel étudiant {lieu}"
+        - "harcèlement {niveau} {lieu}"
+        - "agression sexuelle étudiante {lieu}"
+  prefiltre:                            # gratuit : un titre doit contenir un mot de chaque liste
+    mots_etablissement: [college, lycee, universite, iut, ecole, faculte, etablissement, campus, insa, prepa]
+    mots_faits: [harcel, agress, plainte, enquete, viol, violence, menace, insult, moque, exclu, garde a vue,
+                 mis en examen, vss, sexiste, sexuel, frappe, tabass, racket, poignard, suicide, coups]
+  types_faits:                          # type de fait -> gravité (0 à 1)
+    plainte: 1.0
+    enquête: 1.0
+    agression: 1.0
+    violences sexuelles: 1.0
+    harcèlement sexuel: 0.9
+    violences: 0.9
+    racket: 0.8
+    insultes: 0.7
+    harcèlement: 0.8
+    cyberharcèlement: 0.8
+    menaces: 0.8
+    moqueries ou exclusion: 0.6
+    autre: 0.5
+  type_action: action de prévention     # pas un cas : gardé pour les Tièdes (projet d'élèves, sensibilisation...)
+  republication: [yahoo.com, fr.news.yahoo.com, msn.com, news.google.com, flipboard.com, newsbreak.com, ground.news]
+                                        # sites qui reprennent les articles des autres : ne comptent pas comme un journal
+  mots_exterieurs: [policier, policiers, police, gendarme, crs, manifestation, manifestants, blocus, trafic de drogue,
+                    point de deal, dealer, stupefiant, cannabis, braquage, accident, chauffard]
+  mots_incertains: [incendie, incendi, feu, degradation, degrade, vandalisme, tag, intrusion, alerte a la bombe,
+                    evacue, evacuation, rixe aux abords]
+                                        # titre avec un de ces mots : vérifié par le LLM ; avec incidents_en_tiede,
+                                        # incertain -> « Tiède – incident dans l'établissement »,
+                                        # extérieur -> « Tiède – incident aux abords »
+  mots_actions: [prevention, sensibilis, mobilis, lutte contre, contre le harcelement, prix contre, journee contre,
+                 semaine contre, atelier, ambassadeur, menent l enquete, s engage, s engagent, se mobilise, dialogue contre,
+                 haro sur, campagne, charte, labellis, theatre]
+  mots_faits_graves: [plainte, garde a vue, mis en examen, mise en examen, condamn, agress, viol, poignard, tabass,
+                      frapp, menace, violence, suspendu, enquete ouverte, proces, tribunal, deces, mort, suicide]
+                                        # titre avec un mot d'action et AUCUN fait grave = action de prévention
+                                        # (règle fixe du code : ne dépend pas de la réponse du LLM)
+  relations: [entre élèves, adulte envers élève, élève envers adulte, entre adultes, non précisé]
+                                        # tous les cas comptent ; la relation est toujours écrite dans la justification
+  incidents_en_tiede: true             # faits incertains (incendie...) et extérieurs (police, drogue aux abords) -> Tiède
+  journaux_min_chaud: 1                 # un seul article suffit (décision) ; plus de journaux = score plus haut
+  regroupement_jours: 30                # articles sur un même établissement à moins de N jours = un seul cas
+  titres_par_appel: 30                  # titres envoyés ensemble au LLM pour l'extraction
+  justification: "{faits}{relation} rapporté(s) par la presse ({journaux}), article du {date}."
+  dossier_exports: donnees/exports      # fichiers Excel des résultats (présentation et validation)
+  score:
+    bandes: {chaud: [0.0, 1.0], tiede: [0.0, 0.0], froid: [0.0, 0.0]}   # décision du 2026-11-30 : le score (0 à 1) ne concerne que les Chauds ; un Tiède ou un Froid n'a pas de score (0)
+    poids: {recence: 0.30, preuves: 0.10, gravite: 0.35, type: 0.25}   # total = 1 ; décision du 2026-12-01 : ordre d'importance gravité, fraîcheur, type d'établissement (privés, surtout catholiques, peuvent payer le programme), preuves ; les trois premiers sauf le type décrivent les CAS
+    decroissance_cas: 0.6               # chaque cas compte moins que le précédent : le plus fort 1, le 2e 0,6, le 3e 0,36... (un établissement à 34 cas ne peut pas écraser les autres)
+    preuves_reference_min: 2            # la référence « beaucoup de journaux pour un cas » est au moins ce nombre
+    type_etablissement:                 # composante « type » (0 à 1) ; décision du PO, modifiable ici (outils/type_etablissement.py)
+      catholique: 1.0                   # privé dont le nom évoque l'enseignement catholique
+      prive_sous_contrat: 0.7           # (environ 95 % des privés sous contrat sont catholiques)
+      prive_hors_contrat: 0.3
+      prive_contrat_inconnu: 0.3        # privé sans information de contrat (enseignement supérieur privé...)
+      public: 0.1
+      inconnu: 0.1                      # secteur absent
+    mots_catholique: [saint, sainte, st, ste, notre dame, sacre coeur, immaculee, assomption, providence, annonciation, visitation,
+                      nativite, jeanne d arc, don bosco, la salle, ozanam, freres, soeurs, institution, externat, ensemble scolaire,
+                      catholique, diocesain, jesuite, bon pasteur, ursulines, montfort]   # cherchés dans le nom, SEULEMENT pour un privé
+    mots_non_catholique: [hatorah, merkaz, yavne, beth, israelite, hebraique, juive, averroes, al kindi, ibn, avicenne, musulman,
+                          protestant, evangelique, lutherien]   # un nom qui en contient un n'est jamais classé catholique
+    constante_recence_annees: 0.72         # récence = exp(-âge en années / constante)
+    quantile_preuves: 0.9               # « beaucoup de journaux pour un cas » = ce quantile des cas Chauds observés (3 aujourd'hui)
+
+# --- Score de pertinence A7 (poids du cahier des charges) ----------------
+score_pertinence:
+  poids:
+    correspondance_poste: 0.30
+    type_etablissement: 0.20
+    zone_geographique: 0.20
+    reactivite: 0.20
+    coordonnees_directes: 0.10
+
+# --- Messages A4 ---------------------------------------------------------
+messages: {}   # à définir après la réunion
+
+# --- Affichage du terminal -----------------------------------------------
+affichage:
+  arabe_terminal: true      # lettres arabes liées et dans le bon sens (le terminal de VS Code ne le fait pas seul)
+
+# --- Listes de résultats : à l'écran ou dans un fichier --------------------
+sortie:
+  seuil_fichier: 5          # jusqu'à 5 résultats : affichés ; au-delà : fichier Excel
+  dossier: donnees/exports
+
+# --- Établissements dans le monde (A1a) ---------------------------------------
+google_maps:                            # Places API (New) : clé GOOGLE_MAPS_API_KEY dans .env (voir README)
+  actif: true                           # false = ne jamais utiliser Google Maps (recherche web seulement)
+  url: https://places.googleapis.com/v1/places:searchText
+  langue: fr                            # langue des noms et adresses renvoyés quand Google la connaît
+  delai_s: 20
+  plafond_requetes: 30                  # requêtes Google maximum par lancement (contrôle du coût)
+  pages_max: 3                          # 3 pages de 20 = 60 résultats au plus par recherche (limite de Google)
+  prix_requete_usd: 0.035               # téléphone + site web = niveau « Enterprise » : 35 $ pour 1 000 requêtes, 1 000 gratuites par mois
+  jours_conservation: 30                # date « a_supprimer_avant » écrite sur chaque ligne (conditions de Google : coordonnées 30 jours)
+  conserver_contenu: false              # false : le contenu Google (nom, adresse, téléphone, site) n'est PAS enregistré dans la base ;
+                                        # true seulement après validation juridique des conditions de Google (le place_id reste conservable)
+  types:                                # type Google selon la catégorie demandée (tableau A de la documentation) : radical du mot
+    univ: university                    # (sans accents ni majuscules, singulier ou pluriel, français ou anglais) ; le premier reconnu l'emporte
+    superieur: school
+    institut: school
+    lyc: secondary_school
+    colleg: secondary_school
+    secondaire: secondary_school
+    ecole: school
+    school: school
+  contacts:                             # emails et téléphones lus sur le site officiel de l'établissement
+    pages_max: 3                        # accueil + pages « contact »
+    paralleles: 4                       # sites lus en même temps
+
+controle_numeros:                       # listes d'établissements du monde : numéros de téléphone faux ou partagés retirés (voir outils/numeros.py)
+  etablissements_par_numero: 2          # un numéro partagé par plus de 2 établissements de noms différents est retiré (0 = pas de limite)
+
+controle_contacts:                      # listes d'établissements du monde : emails et sites web faux, personnels ou partagés retirés (outils/controles.py)
+  etablissements_par_email: 2           # un email partagé par plus de 2 établissements de noms différents est retiré (0 = pas de limite)
+  verifier_dns: false                   # true : vérifie aussi que le nom de domaine existe (plus lent, nécessite Internet)
+  sites_refuses: [wikipedia.org, wikidata.org, bit.ly, goo.gl, t.co, linktr.ee, linktree, g.page, google.com/maps, maps.google, whatsapp.com, wa.me]   # ce n'est pas le site de l'établissement
+
+osm:                                    # OpenStreetMap (API Overpass) : gratuit, sans clé ni carte bancaire, licence ODbL (mention obligatoire)
+  actif: true
+  endpoints:                            # serveurs publics essayés dans l'ordre (le suivant prend le relais si l'un est occupé)
+    - https://overpass-api.de/api/interpreter
+    - https://overpass.openstreetmap.fr/api/interpreter
+  nominatim: https://nominatim.openstreetmap.org/search   # géocodeur d'OpenStreetMap : comprend les noms de ville dans toutes les langues
+  langue: fr                            # langue préférée des noms renvoyés par Nominatim
+  attente_tour_s: 5                     # pause avant un 2e tour sur les serveurs si tous étaient occupés
+  contact: ""                           # votre email : recommandé par OpenStreetMap pour les appels automatiques (écrit dans le User-Agent)
+  delai_s: 60                           # durée maximale d'une requête Overpass
+  pause_s: 1                            # pause entre deux requêtes (usage modéré demandé par Overpass)
+  types:                                # radical du mot de la catégorie (sans accents ni majuscules ; université, universités, universities...)
+    univ: [university]                  # -> étiquette OpenStreetMap « amenity » ; le premier radical reconnu l'emporte
+    superieur: [college]                # (« écoles supérieures » = college, pas school)
+    institut: [college]
+    grande ecole: [college]
+    lyc: [school]
+    colleg: [school]
+    secondaire: [school]
+    ecole: [school]
+    school: [school]
+
+monde:
+  pays_version_1: [France, Égypte, Maroc]     # pays de la version 1 : les établissements enregistrés y sont marqués perimetre_v1 (séparés de la collecte France)
+  categories: [collèges et écoles secondaires, lycées, universités, écoles supérieures et instituts]
+  plafond_recherches: 40    # recherches web maximum par lancement (une par ville et par catégorie)
+  harcelement_sans_confirmation: 10    # jusqu'à 10 établissements : lancé directement ; au-delà : coût annoncé et accord de l'utilisateur
+  harcelement_max_total: 80            # maximum absolu par demande
+  cout_par_etablissement_usd: 0.05     # estimation annoncée (1 à 3 recherches web + lecture), à confirmer sur vos relevés
+  periode_mois_defaut: 12              # cas par ville : les 12 derniers mois
+  categories_villes: [écoles, collèges et lycées, universités et établissements supérieurs]
+  parallele: 3              # vérifications menées en même temps
+  sources_refusees: [doris.school, edarabia.com, yelp, tripadvisor, mapcarta, 4icu.org, topuniversities.com,
+                     schoolandcollegelistings.com, google.com/maps, maps.google]   # annuaires et comparateurs d'écoles : jamais une preuve
+  reseaux_sociaux: [facebook.com, instagram.com, tiktok.com, twitter.com, x.com, youtube.com, linkedin.com]   # refusés pour un cas ou un incident ; acceptés (à vérifier) pour une prévention
+
+# --- Veille quotidienne d'A2 (python -m agents.a2 --quotidien) ------------------
+veille:
+  premiere_fois_jours: 1    # tout premier passage (aucun passage réussi avant) : le dernier jour seulement
+  jours_max: 30             # ordinateur éteint plus de 30 jours : on s'arrête là (au-delà : collecte complète, python -m agents.a2 --france)
+  tolerance_heures: 6       # marge AVANT l'heure du dernier passage réussi (articles que les moteurs indexent avec retard ; les doublons sont écartés)
+  excel: true               # un fichier Excel par veille (dossier donnees/exports), comme la collecte complète
+  requetes_par_region: 8    # recherches par région (France entière : en plus des recherches nationales)
+  requetes_par_journal: 6
+  journaux: [ouest-france.fr, leparisien.fr, ici.fr, france3-regions.franceinfo.fr, ladepeche.fr, ledauphine.com,
+             laprovence.com, actu.fr, sudouest.fr, franceinfo.fr, lefigaro.fr, liberation.fr, leprogres.fr,
+             rmc.bfmtv.com, lanouvellerepublique.fr, lemonde.fr, nicematin.com, letelegramme.fr, femmeactuelle.fr,
+             letudiant.fr, la1ere.franceinfo.fr, estrepublicain.fr, midilibre.fr, 20minutes.fr, lalsace.fr,
+             bfmtv.com, lavoixdunord.fr, lejdd.fr, lindependant.fr, lamontagne.fr, tf1info.fr]
+  claude_seul: true         # pour la veille : Claude seulement
+  budget_usd: 1.00          # dépense Claude maximale par veille
+
+decouverte_domaines:                    # découverte MENSUELLE d'établissements par leurs domaines web (crt.sh), puis lecture de leur site officiel
+  suffixes: [edu.eg, ac.ma]             # Égypte : universités, instituts et beaucoup d'écoles privées ; Maroc : enseignement supérieur et écoles privées
+  pause_s: 1.0                          # seconde(s) entre deux sites (politesse envers les sites lus)
+  tentatives_max: 3                     # un site illisible ou sans nom exploitable est réessayé 3 fois au plus, à un mois d'écart
+  delai_nouvel_essai_jours: 20          # pas de nouvel essai avant ce délai (un passage relancé le même jour ne relit rien)
+  collection_cache: decouverte_domaines # ce qui a été vu : pages de connexion, maternelles et doublons ne sont jamais relus
+
+import_osm:                            # enregistrement dans MongoDB des établissements OpenStreetMap (export HOT/HDX) du Maroc et d'Égypte
+  pays: [MA, EG]
+  seuil_nom: 92                         # un établissement déjà en base est reconnu par son nom à partir de cette ressemblance (sur 100), si UN SEUL lieu correspond
+  distance_max_km: 5                    # si les deux ont des coordonnées, ils doivent être à moins de cette distance
+  doublon_interne_m: 300                # le même établissement cartographié deux fois (point et contour du bâtiment) à moins de cette distance : un seul
+  dossier_etat: donnees/collecte_osm    # sites et contacts déjà trouvés par outils/collecte_osm (repris après les contrôles)
+
+# --- Listes OFFICIELLES de pays étrangers (comme les sources de la France dans a1a.sources) --------------------------------------------
+# Priorité d'une information quand plusieurs sources la donnent : liste officielle, puis site de l'établissement, puis OpenStreetMap, puis recherche web.
+# Un fichier peut être téléchargé (url) ou DÉPOSÉ à la main dans `dossier` (data.gov.ma refuse parfois les connexions venues de l'étranger).
+# Commande : python -m outils.liste_officielle maroc --simulation   (affiche les colonnes et le nombre de lignes, n'écrit rien)
+listes_officielles:
+  dossier: donnees/sources/officielles
+  seuil_nom: 90                         # ressemblance des noms (sur 100) pour reconnaître un établissement déjà en base, si UN SEUL correspond
+  distance_max_km: 5
+  priorites: [liste officielle, site de l'établissement, OpenStreetMap, recherche web]
+  colonnes:                             # noms de colonnes acceptés (sans accents, minuscules ; français, anglais, arabe)
+    nom: [nom, nom etablissement, etablissement, denomination, designation, nom de l etablissement, name, school name, اسم المؤسسة, المؤسسة, اسم المؤسسه, تسمية المؤسسة, الاسم]
+    cycle: [cycle, cycles, niveau, niveaux, type, type etablissement, ordre d enseignement, level, السلك, الاسلاك, المستوى, نوع المؤسسة, نوع التعليم]
+    adresse: [adresse, address, adresse etablissement, العنوان]
+    ville: [commune, ville, localite, city, الجماعة, المدينة, الجماعه]
+    province: [province, prefecture, province prefecture, direction provinciale, dp, الاقليم, إقليم, عمالة او اقليم, المديرية الاقليمية]
+    region: [region, aref, academie, academie regionale, الجهة, الاكاديمية, الاكاديميه, الاكاديمية الجهوية]
+    telephone: [telephone, tel, tel fixe, phone, mobile, الهاتف, رقم الهاتف]
+    email: [email, e mail, mail, courriel, البريد الالكتروني]
+    site_web: [site web, site, website, web, url, الموقع الالكتروني]
+    code_officiel: [code, code etablissement, code gresa, code massar, id, الرمز, رمز المؤسسة]
+  maroc:
+    pays: Maroc
+    code: MA
+    listes:
+      prives_2023:
+        actif: true
+        secteur: privé
+        # Jeu « Liste des établissements privés 2023 » du Ministère de l'Éducation nationale, sur data.gov.ma (ressource XLSX).
+        # À renseigner : l'adresse directe de la ressource, OU déposer le fichier sous le nom ci-dessous dans le dossier.
+        url: ""
+        fichier: maroc_prives_2023.xlsx
+      publics_secondaires:               # collèges et lycées publics (jeu du même portail, à déposer quand il est disponible)
+        actif: false
+        secteur: public
+        url: ""
+        fichier: maroc_publics_secondaires.xlsx
+      superieur_prive:                   # enseignement supérieur privé reconnu (ENSSUP / MESRSI)
+        actif: false
+        secteur: privé
+        url: ""
+        fichier: maroc_superieur_prive.xlsx
+  egypte:
+    pays: Égypte
+    code: EG
+    listes:
+      instituts_prives_scu:              # « Accredited private institutes » du Conseil suprême des universités (univeq.scu.eg)
+        actif: false
+        secteur: privé
+        url: ""
+        fichier: egypte_instituts_prives_scu.xlsx
+      universites_scu:                   # universités publiques, privées, « ahleya », technologiques, campus étrangers
+        actif: false
+        secteur: ""
+        url: ""
+        fichier: egypte_universites_scu.xlsx
+
+# --- Complément par recherche web (public/privé, niveaux, adresse sans code postal, liens) : mots-clés d'abord, Claude en secours ----------
+completer_web:
+  limite_defaut: 50                     # établissements traités par lancement
+  delai_nouvel_essai_jours: 30           # un établissement déjà examiné (même sans rien trouver) n'est pas réexaminé avant ce délai : chaque lancement avance
+  claude_max: 20                        # recherches Claude de secours au maximum par lancement (le plafond de recherche_web s'applique aussi)
+  pause_s: 1.0
+  mots_prive: [école privée, établissement privé, enseignement privé, établissement d'enseignement privé, private school, private university, privately owned, مدرسة خاصة, مؤسسة خاصة, جامعة خاصة, التعليم الخصوصي, مؤسسة خصوصية]
+  mots_public: [école publique, établissement public, enseignement public, université publique, public school, public university, state university, مدرسة حكومية, جامعة حكومية, جامعة عامة, تعليم عمومي, مؤسسة عمومية]
+  niveaux:
+    préscolaire: [préscolaire, maternelle, crèche, kindergarten, nursery, روضة, تعليم أولي]
+    primaire: [primaire, primary, elementary, ابتدائي]
+    collège: [collège, college, middle school, preparatory, إعدادي, اعدادي]
+    lycée: [lycée, lycee, high school, secondary, ثانوي, تأهيلي]
+    supérieur: [université, universite, university, faculté, institut supérieur, école supérieure, bts, licence, master, جامعة, كلية, معهد عالي]
+
+# --- Overture Maps (lieux) : téléphones, sites et emails d'établissements, gratuit, sans clé -----------------------------------------------
+# Les contacts d'Overture complètent les établissements déjà en base (OpenStreetMap, domaines) et créent ceux qui y manquent. Même rang qu'OpenStreetMap
+# (3) : jamais au-dessus d'une liste officielle ni du site de l'établissement. Mêmes contrôles de contacts que partout.
+import_overture:
+  zones:                                # (ouest, sud, est, nord) : rectangle de chaque pays
+    MA: [-17.2, 21.3, -0.9, 36.0]
+    EG: [24.6, 21.9, 37.0, 31.8]
+  tuile_deg: 2                          # le pays est lu par tuiles de 2 degrés, gardées sur disque : on peut s'arrêter et reprendre
+  dossier_cache: donnees/cache/overture
+  confiance_min: 0.5                    # confiance d'Overture (0 à 1) : en dessous, le lieu est écarté
+  proche_m: 40                          # un lieu d'Overture à moins de 40 m d'un établissement déjà en base, de nom compatible, est le même
+  rayon_m: 150                          # ... ou à moins de 150 m avec un nom assez proche
+  seuil_nom: 70                         # ressemblance des noms (sur 100) dans le rayon ; 40 pour le « proche_m »
+  seuil_nom_sans_position: 92           # établissement en base sans coordonnées : reconnu par son nom seul, si UN SEUL correspond
+  licence: Overture Maps Foundation (CDLA Permissive 2.0 ou Apache 2.0, selon la source)
+  categories_sures: [high_school, middle_school, school, university, secondary_school]
+  categories_a_confirmer: [college_university, college, place_of_learning, education, specialty_school, educational_service, ""]   # gardées seulement si le NOM dit école, lycée, université…
+  exclure_nom: 'academy|akadem|أكاديمي|اكاديمي|montessori|kids|enfants|أطفال|center\b|centre\b|مركز|publish|éditions|edition|ediciones|guest ?house|دار الضيافة|دار الضيافه|language|langues?\b|sprach|idiomas|driving|conduite|permis de|السياقة|coaching|tutor|soutien scolaire|دروس|دورات|تدريب|training center|centre de formation continue|nursery|kindergarten|cr[èe]che|maternelle|روضة|حضانة|football|sport|library|biblioth|مكتبة|hospital|hopital|clinic|مستشفى|mosqu|مسجد'
+
+# --- Annuaires NON officiels de l'Égypte et du Maroc : pistes pour trouver des noms d'établissements (enregistrés le 2026-11-23, PAS encore utilisés) ----------
+# Ils ne sont jamais une preuve (comme edarabia, 4icu… dans monde.sources_refusees) : un nom trouvé ici doit être confirmé par le site de l'établissement ou une source
+# officielle avant d'être enregistré. Avant tout téléchargement automatique, lire leurs conditions d'utilisation (robots.txt et CGU) ; actif: false = aucun code ne les lit.
+annuaires_pays:
+  egypte:
+    - nom: International Schools Database
+      url: https://www.international-schools-database.com/country/egypt
+      contenu: écoles INTERNATIONALES seulement (programmes britannique, américain, IB, français) ; 110 écoles au Caire annoncées ; frais, programmes, âges ; fiche avec contacts (compte gratuit possible)
+      vu_le: 2026-11-23
+      actif: false
+  maroc:
+    - nom: Annuaire Gratuit Maroc – Écoles privées
+      url: https://www.annuaire-gratuit.ma/ecoles-privees/
+      contenu: 4 110 « professionnels » référencés dans la catégorie (Casablanca 667, Meknès 222, Kénitra 201) ; adresse, téléphone, horaires, avis ; annuaire alimenté par les professionnels eux-mêmes (peut contenir des doublons et des fiches périmées)
+      vu_le: 2026-11-23
+      actif: false
+    - nom: GuideDuMaroc – Éducation
+      url: https://www.guidedumaroc.com/services
+      pages: [https://www.guidedumaroc.com/services/education/ecoles-privees]
+      contenu: écoles privées 205, collèges 1 753, lycées 1 004, écoles primaires 7 574 (primaire hors périmètre) ; nom, ville, adresse, téléphone ; les effectifs sont ceux affichés le 2026-11-23
+      vu_le: 2026-11-23
+      actif: false
+
+# --- Audit des Chauds (lecture seule : python -m agents.a2 --audit-chauds) -------------------------------------------------------------------
+audit_chauds:
+  groupes:                              # regroupement des types de faits POUR LE RAPPORT SEULEMENT (la définition du Chaud n'est pas touchée)
+    harcelement_strict: [harcèlement, cyberharcèlement, harcèlement sexuel]
+    harcelement_large_en_plus: [moqueries ou exclusion, insultes]      # large = strict + ceux-ci
+    violence: [agression, violences, violences sexuelles, racket, menaces]
+    autre: [autre, plainte, enquête]
+  types_a_controler: [autre, plainte, enquête]     # un cas dont TOUS les faits sont dans cette liste est « à contrôler »
+  relations_a_controler: [entre adultes, non précisé]
+  relation_adultes: entre adultes
+  pickle: journaux/dernier_resultat_a2.pkl         # titres et verdicts de la dernière collecte complète
+  classeurs_veille: donnees/exports/A2_veille_*.xlsx   # titres des articles des veilles
+  dossier_sortie: donnees/exports                  # DOIT rester sous donnees/ (ignoré par git)

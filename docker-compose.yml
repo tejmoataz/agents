@@ -1,0 +1,144 @@
+# NetEthic : TOUT dans Docker, une seule commande.
+#
+#   cp .env.example .env            puis remplir .env (clés, mots de passe, WORKYSAFE_DIR)
+#   docker compose build            (1re fois : 5 à 10 minutes)
+#   docker compose up -d            démarre MongoDB, Odoo, leurs bases, Airflow
+#
+# Services :
+#   mongo       MongoDB (les établissements, la classification, les personnes, les messages), données dans un volume Docker
+#   odoo-db     PostgreSQL d'Odoo
+#   odoo        Odoo 17 (CRM). Les modules ENTERPRISE (sous licence) ne sont PAS dans ce dépôt : ils viennent du projet
+#               « workysafe-business » de l'entreprise, dont WORKYSAFE_DIR (dans .env) donne le dossier.
+#   airflow-db  PostgreSQL d'Airflow (l'historique des exécutions)
+#   airflow     le pipeline de 9 h 30, du lundi au vendredi ; son interface : http://localhost:8080
+#   agents      les commandes à la main (sauvegarde, restauration, tests, discussions) :
+#                 docker compose run --rm agents -m outils.sauvegarde_mongo --liste
+#
+# Tout est publié sur 127.0.0.1 seulement : pour l'ouvrir à d'autres, passer par un proxy inverse (HTTPS).
+# Guide complet, données à restaurer comprises : docs/DEPLOIEMENT.md
+
+name: netethic
+
+x-netethic: &netethic
+  image: netethic:3.2.2
+  env_file:
+    - path: ${ENV_FILE:-.env}               # les clés (jamais dans l'image)
+      required: false
+  environment: &netethic-env                 # adresses vues depuis l'intérieur de Docker : elles passent avant le fichier .env
+    NETETHIC_DOCKER: "1"
+    TZ: Europe/Paris
+    MONGO_URL: mongodb://mongo:27017
+    ODOO_URL: http://odoo:8069
+  volumes:
+    - ${ENV_FILE:-.env}:/opt/airflow/projet/.env:ro       # lu à chaque envoi : changer ALERT_TO suffit, sans reconstruire
+    - ./donnees:/opt/airflow/projet/donnees              # sauvegardes, exports, fichiers à importer (sous Linux : chown -R 50000:0 donnees journaux)
+    - ./journaux:/opt/airflow/projet/journaux            # journaux, analyses, mémoire des recherches
+
+services:
+  mongo:
+    image: mongo:7
+    restart: unless-stopped
+    volumes:
+      - mongo-donnees:/data/db
+    ports:
+      - "127.0.0.1:${MONGO_PORT_HOTE:-27018}:27017"      # MongoDB Compass : mongodb://localhost:27018
+    healthcheck:
+      test: ["CMD", "mongosh", "--quiet", "--eval", "db.adminCommand('ping').ok"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  odoo-db:
+    image: postgres:15
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: odoo
+      POSTGRES_PASSWORD: ${ODOO_DB_PASSWORD:?Indiquez ODOO_DB_PASSWORD dans .env}
+      POSTGRES_DB: postgres
+    volumes:
+      - odoo-db-donnees:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U odoo -d postgres"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  odoo:
+    image: odoo:17.0
+    restart: unless-stopped
+    depends_on:
+      odoo-db:
+        condition: service_healthy
+    environment:
+      HOST: odoo-db
+      USER: odoo
+      PASSWORD: ${ODOO_DB_PASSWORD:?Indiquez ODOO_DB_PASSWORD dans .env}
+    ports:
+      - "127.0.0.1:${ODOO_PORT:-8018}:8069"
+    volumes:
+      - ${WORKYSAFE_DIR:?Indiquez WORKYSAFE_DIR dans .env (le dossier du projet workysafe-business)}/config:/etc/odoo:ro
+      - ${WORKYSAFE_DIR}/addons:/mnt/extra-addons:ro
+      - ${WORKYSAFE_DIR}/addons_entreprise:/mnt/entreprise_addons:ro
+      - odoo-web-donnees:/var/lib/odoo
+    healthcheck:
+      test: ["CMD-SHELL", "python3 -c \"import urllib.request; urllib.request.urlopen('http://localhost:8069/web/login')\""]
+      interval: 20s
+      timeout: 10s
+      retries: 15
+      start_period: 90s
+
+  airflow-db:
+    image: postgres:15
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: airflow
+      POSTGRES_PASSWORD: ${AIRFLOW_DB_PASSWORD:?Indiquez AIRFLOW_DB_PASSWORD dans .env}
+      POSTGRES_DB: airflow
+    volumes:
+      - airflow-db-donnees:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U airflow -d airflow"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  airflow:
+    <<: *netethic
+    build:                                   # l'image est construite une seule fois ; « agents » la réutilise
+      context: .
+      dockerfile: airflow/Dockerfile
+    command: standalone
+    restart: unless-stopped
+    depends_on:
+      airflow-db:
+        condition: service_healthy
+      mongo:
+        condition: service_healthy
+    environment:
+      <<: *netethic-env
+      AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg2://airflow:${AIRFLOW_DB_PASSWORD}@airflow-db:5432/airflow
+      AIRFLOW__CORE__LOAD_EXAMPLES: "false"
+      AIRFLOW__CORE__DEFAULT_TIMEZONE: "Europe/Paris"
+      AIRFLOW__CORE__DAGS_ARE_PAUSED_AT_CREATION: "false"          # les tâches sont actives dès leur création
+      AIRFLOW__CORE__SIMPLE_AUTH_MANAGER_ALL_ADMINS: "false"       # l'interface demande un mot de passe
+      AIRFLOW__CORE__SIMPLE_AUTH_MANAGER_USERS: "admin:admin"      # identifiant « admin » ; son mot de passe est écrit dans les journaux au 1er démarrage (docker compose logs airflow)
+    ports:
+      - "127.0.0.1:${AIRFLOW_PORT:-8080}:8080"
+
+  agents:                                    # les commandes à la main, avec la même image qu'Airflow
+    <<: *netethic
+    profiles: ["outils"]
+    depends_on:
+      mongo:
+        condition: service_healthy
+    entrypoint: ["/home/airflow/netethic-venv/bin/python"]
+    command: ["test_connexions.py"]
+    working_dir: /opt/airflow/projet
+    stdin_open: true
+    tty: true
+
+volumes:
+  mongo-donnees:
+  odoo-db-donnees:
+  odoo-web-donnees:
+  airflow-db-donnees:

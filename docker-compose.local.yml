@@ -1,0 +1,39 @@
+# Odoo 17 + PostgreSQL en local, pour tester l'agent A3 (voir README, section 9).
+#
+# À COPIER à la racine du projet « workysafe-business » (à côté de son Dockerfile), puis dans ce dossier :
+#   docker compose -f docker-compose.local.yml up -d --build
+# Odoo : http://localhost:8069   (gestion des bases : http://localhost:8069/web/database/manager)
+#
+# Si le Dockerfile du projet place la configuration ou les modules ailleurs, adapter les deux lignes
+# « volumes » du service odoo (./config et ./addons).
+
+services:
+  db:
+    image: postgres:15
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: postgres
+      POSTGRES_USER: odoo
+      POSTGRES_PASSWORD: odoo
+    volumes:
+      - odoo-db:/var/lib/postgresql/data
+
+  odoo:
+    build: .                       # Dockerfile du projet workysafe-business (Odoo 17)
+    restart: unless-stopped
+    depends_on:
+      - db
+    ports:
+      - "8069:8069"                # dans le .env des agents : ODOO_PORT=8069
+    environment:
+      HOST: db
+      USER: odoo
+      PASSWORD: odoo
+    volumes:
+      - odoo-data:/var/lib/odoo
+      - ./config:/etc/odoo         # odoo.conf du projet (admin_passwd = mot de passe principal des bases)
+      - ./addons:/mnt/extra-addons # modules du projet
+
+volumes:
+  odoo-db:
+  odoo-data:

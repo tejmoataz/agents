@@ -1,0 +1,38 @@
+# Versions FIXÉES (décision du 2026-12-01) : deux constructions donnent le même résultat. Python 3.12.
+# Pour mettre à jour : changer la version, relancer « python -m tests.test_lot », puis reconstruire l'image Docker.
+
+# Agent (cahier des charges : Claude Agent SDK / API Claude)
+claude-agent-sdk==0.2.175
+anthropic==2.3.0
+# LLM gratuits (format compatible OpenAI) : Kaisens, Groq
+openai==3.41.0
+# Données et CRM
+pymongo==4.19.0
+# Calcul vectoriel, scores
+pandas==3.0.6
+numpy==2.5.4
+scikit-learn==1.9.1
+# Rapprochement de noms (doublons), validation
+rapidfuzz==3.14.6
+pydantic==2.14.2
+email-validator==2.3.0
+dnspython==2.9.1
+phonenumbers==9.0.42
+# Réseau, pages web, nouvelles tentatives
+httpx==0.28.1
+beautifulsoup4==4.15.0
+tenacity==9.2.1
+# Configuration
+python-dotenv==1.2.4
+pyyaml==6.0.3
+# Lecture des fichiers Excel donnés à l'agent Référentiel
+openpyxl==3.1.5
+# Lecture des PDF (pur Python, non bloqué par Windows)
+pypdf==6.21.4
+# Lecture des fichiers Overture (découverte mensuelle des établissements du monde)
+pyarrow==26.0.1
+# Affichage de l'arabe dans le terminal (lettres liées, sens de lecture)
+arabic-reshaper==3.1.0
+python-bidi==0.6.12
+# Tests (python -m tests.test_lot) : base MongoDB simulée
+mongomock==4.3.0
